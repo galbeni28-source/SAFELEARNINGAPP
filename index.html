@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Schul-Monitor Final</title>
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <style>
+        :root { --main: #007bff; --success: #28a745; --danger: #dc3545; --bg: #f0f2f5; }
+        body { font-family: 'Segoe UI', sans-serif; background: var(--bg); margin: 0; padding: 15px; text-align: center; }
+        .card { background: white; border-radius: 12px; padding: 20px; box-shadow: 0 4px 12px rgba(0,0,0,0.1); max-width: 400px; margin: 15px auto; }
+        input { width: 90%; padding: 12px; margin: 10px 0; border: 1px solid #ddd; border-radius: 8px; font-size: 16px; }
+        button { background: var(--main); color: white; border: none; padding: 12px 25px; border-radius: 8px; cursor: pointer; font-weight: bold; width: 90%; }
+        .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 15px; text-align: left; margin-top: 20px; }
+        .st-card { background: white; padding: 15px; border-radius: 10px; border-left: 8px solid var(--success); box-shadow: 0 2px 5px rgba(0,0,0,0.05); position: relative; }
+        .st-card.away { border-left-color: var(--danger); background: #fff5f5; animation: blink 1.2s infinite; }
+        @keyframes blink { 50% { opacity: 0.7; } }
+        .timer { position: absolute; top: 5px; right: 10px; font-size: 0.7em; color: #888; }
+        #qrcode { display: flex; justify-content: center; margin: 15px 0; }
+    </style>
+</head>
+<body>
+
+    <div id="login-view" class="card">
+        <h2>🏫 Klassenzimmer</h2>
+        <input type="text" id="code-in" placeholder="Lobby-Code oder 'Schule1'">
+        <button onclick="check()">Beitreten / Erstellen</button>
+    </div>
+
+    <div id="name-view" class="card" style="display:none;">
+        <h2>Dein Name</h2>
+        <p>Beitritt zu Lobby: <b id="lobby-nr"></b></p>
+        <input type="text" id="name-in" placeholder="Vorname">
+        <button onclick="join()">Starten</button>
+    </div>
+
+    <div id="student-view" style="display:none;" class="card">
+        <h2 style="color:var(--success);">✓ Verbunden</h2>
+        <p>Lobby: <b id="st-lobby-nr"></b></p>
+        <input type="text" id="app-in" placeholder="Welche App nutzt du?" oninput="send()">
+        <input type="text" id="work-in" placeholder="An was arbeitest du?" oninput="send()">
+        <p style="font-size: 0.8em; color: gray;">Lass diese Seite am Rand offen!</p>
+    </div>
+
+    <div id="teacher-view" style="display:none;">
+        <div class="card" style="max-width:100%;">
+            <h1>Code: <span id="display-code" style="color:var(--main);">---</span></h1>
+            <div id="qrcode"></div>
+            <p>Schüler müssen diesen Code eingeben.</p>
+        </div>
+        <div id="grid" class="grid"></div>
+    </div>
+
+    <script>
+        let role = 's', lobby = '', myName = '', myId = 'ID-'+Math.random().toString(36).substr(2,4);
+        const client = mqtt.connect('wss://test.mosquitto.org:8081');
+        let students = {};
+
+        function check() {
+            let val = document.getElementById('code-in').value.trim();
+            if(val.toLowerCase() === "schule1") {
+                role = 't'; 
+                lobby = Math.floor(1000 + Math.random() * 8999).toString();
+                document.getElementById('display-code').innerText = lobby;
+                show('teacher-view');
+                new QRCode(document.getElementById("qrcode"), { text: window.location.href, width: 120, height: 120 });
+                client.subscribe("schule/raum/" + lobby);
+            } else if(val.length >= 4) {
+                lobby = val;
+                document.getElementById('lobby-nr').innerText = lobby;
+                show('name-view');
+            } else {
+                alert("Bitte Code eingeben!");
+            }
+        }
+
+        function join() {
+            myName = document.getElementById('name-in').value.trim();
+            if(!myName) return alert("Name fehlt!");
+            role = 's';
+            document.getElementById('st-lobby-nr').innerText = lobby;
+            show('student-view');
+            send();
+        }
+
+        function send() {
+            if(role !== 's' || !lobby) return;
+            let payload = {
+                id: myId,
+                n: myName,
+                a: document.getElementById('app-in').value || "Keine App",
+                w: document.getElementById('work-in').value || "Wartet...",
+                ts: Date.now()
+            };
+            client.publish("schule/raum/" + lobby, JSON.stringify(payload));
+        }
+
+        function show(id) {
+            document.getElementById('login-view').style.display = 'none';
+            document.getElementById('name-view').style.display = 'none';
+            document.getElementById('student-view').style.display = 'none';
+            document.getElementById('teacher-view').style.display = 'none';
+            document.getElementById(id).style.display = 'block';
+        }
+
+        client.on('message', (topic, msg) => {
+            if(role === 't') {
+                let data = JSON.parse(msg.toString());
+                students[data.id] = data;
+                draw();
+            }
+        });
+
+        function draw() {
+            const g = document.getElementById('grid');
+            const now = Date.now();
+            g.innerHTML = '';
+            Object.keys(students).forEach(id => {
+                let s = students[id];
+                let diff = Math.floor((now - s.ts) / 1000);
+                let away = diff > 15;
+                g.innerHTML += `
+                    <div class="st-card ${away ? 'away' : ''}">
+                        <div class="timer">${diff}s</div>
+                        <b>${s.n}</b><br>
+                        <small>📍 ${s.a}</small><br>
+                        <div style="font-size:0.85em; margin-top:5px; color:#555;">📝 ${s.w}</div>
+                    </div>`;
+            });
+        }
+
+        // Heartbeat für Schüler alle 5 Sek
+        setInterval(() => { if(role === 's' && lobby) send(); }, 5000);
+        // Lehrer-Gitter jede Sekunde aktualisieren
+        setInterval(() => { if(role === 't') draw(); }, 1000);
+    </script>
+</body>
+</html>
